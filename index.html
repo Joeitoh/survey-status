@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>アンケートの状況</title>
+<!--
+  アンケートの状況ページ（GitHub Pages に置く）。
+  このファイル自体には、データも鍵も入っていない。開くときに、リンクの # の後ろで
+    u = LINE bot（Apps Script）のウェブアプリの URL
+    k = スクリプト プロパティの VIEW_KEY
+  を渡すと、その URL から最新の集計（人数だけ）を1分ごとに読みにいく。一度開けば、このブラウザに覚えておく。
+  例：https://<ユーザー名>.github.io/<リポジトリ名>/#u=https%3A%2F%2Fscript.google.com%2Fmacros%2Fs%2F...%2Fexec&k=XXXX
+-->
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --surface-0: #f4f6f9;
+    --surface-1: #ffffff;
+    --border: #e3e6eb;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --series-1: #257de0;   /* 完了・情報あり */
+    --series-2: #f47230;   /* 情報なし */
+    --neutral: #b4b9c2;    /* 開始（背景の量） */
+    --good: #0a7d2c;
+    --warning: #b26b00;
+    --critical: #c62828;
+  }
+  @media (prefers-color-scheme: dark) {
+    .viz-root {
+      color-scheme: dark;
+      --surface-0: #111214;
+      --surface-1: #191919;
+      --border: #2c2f34;
+      --text-primary: #efefef;
+      --text-secondary: #9c9c9c;
+      --series-1: #338ced;
+      --series-2: #e76624;
+      --neutral: #5a5f68;
+      --good: #3fbf62;
+      --warning: #e0a030;
+      --critical: #ef6b6b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Hiragino Sans", "Yu Gothic UI", sans-serif;
+         background: var(--surface-0); color: var(--text-primary); }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 20px 16px 40px; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; margin-bottom: 14px; }
+  h1 { font-size: 1.35rem; margin: 0; }
+  .meta { color: var(--text-secondary); font-size: .9rem; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+          font-size: .85rem; border: 1px solid var(--border); background: var(--surface-1); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .banner { display: none; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: .95rem;
+            border: 1px solid var(--critical); color: var(--critical); background: var(--surface-1); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+  .tile .label { font-size: .85rem; color: var(--text-secondary); }
+  .tile .value { font-size: 1.9rem; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .tile .sub { font-size: .82rem; color: var(--text-secondary); margin-top: 2px; }
+  .bar { height: 6px; background: var(--border); border-radius: 3px; margin-top: 8px; overflow: hidden; }
+  .bar > div { height: 100%; background: var(--series-1); }
+  .grid { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; }
+  @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }
+  .card h2 { font-size: 1rem; margin: 0 0 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .seg { display: flex; flex-shrink: 0; white-space: nowrap; }
+  .seg button { font: inherit; font-size: .8rem; padding: 3px 10px; border: 1px solid var(--border);
+                background: var(--surface-1); color: var(--text-primary); cursor: pointer; }
+  .seg button:first-child { border-radius: 6px 0 0 6px; }
+  .seg button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
+  .seg button.on { background: var(--series-1); color: #fff; border-color: var(--series-1); }
+  .chart { position: relative; height: 280px; }
+  .facts { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; font-size: .92rem; }
+  .facts dt { color: var(--text-secondary); }
+  .facts dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  details { margin-top: 8px; font-size: .88rem; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  .setup { max-width: 560px; margin: 60px auto; background: var(--surface-1); border: 1px solid var(--border);
+           border-radius: 10px; padding: 22px; line-height: 1.7; }
+  .setup input { width: 100%; padding: 8px; font: inherit; margin: 4px 0 12px; border: 1px solid var(--border);
+                 border-radius: 6px; background: var(--surface-0); color: var(--text-primary); }
+  .setup button, .linkbtn { font: inherit; padding: 8px 14px; border-radius: 6px; border: 0; background: var(--series-1);
+                            color: #fff; cursor: pointer; }
+  .linkbtn { background: transparent; color: var(--text-secondary); padding: 0; text-decoration: underline; font-size: .85rem; }
+  footer { color: var(--text-secondary); font-size: .8rem; margin-top: 16px; }
+</style>
+</head>
+<body class="viz-root">
+<div class="wrap" id="app" hidden>
+  <header>
+    <h1>アンケートの状況</h1>
+    <span class="pill" id="monitor"><span class="dot"></span><span>―</span></span>
+    <span class="meta" id="updated">―</span>
+  </header>
+  <div class="banner" id="banner"></div>
+
+  <section class="tiles">
+    <div class="tile"><div class="label">回答完了</div><div class="value" id="t-done">―</div>
+      <div class="sub" id="t-done-sub"></div><div class="bar"><div id="t-done-bar" style="width:0"></div></div></div>
+    <div class="tile"><div class="label">直近1時間の完了</div><div class="value" id="t-1h">―</div><div class="sub">人</div></div>
+    <div class="tile"><div class="label">回答中</div><div class="value" id="t-active">―</div><div class="sub">直近10分にページを進めた人</div></div>
+    <div class="tile"><div class="label">残り枠</div><div class="value" id="t-remain">―</div><div class="sub" id="t-remain-sub"></div></div>
+  </section>
+
+  <div class="card">
+    <h2><span>時間ごとの開始・完了の人数（日本時間）</span>
+      <span class="seg"><button data-step="10" class="on">10分</button><button data-step="60">1時間</button></span></h2>
+    <div class="chart"><canvas id="c-timeline" aria-label="時間ごとの開始と完了の人数"></canvas></div>
+    <details><summary>表で見る</summary><div id="timeline-table"></div></details>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2><span>完了の累計</span></h2>
+      <div class="chart"><canvas id="c-cumulative" aria-label="完了の累計"></canvas></div>
+    </div>
+    <div class="card">
+      <h2><span>群ごとの完了</span></h2>
+      <div class="chart"><canvas id="c-groups" aria-label="群ごとの完了"></canvas></div>
+      <div class="meta" id="group-gap" style="margin-top:6px"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2><span>そのほか</span></h2>
+    <dl class="facts" id="facts"></dl>
+  </div>
+
+  <footer>
+    人数などの集計だけを表示しています（回答の中身は含みません）。1分ごとに自動で更新します。
+    <button class="linkbtn" id="forget">このブラウザに覚えたリンクを消す</button>
+  </footer>
+</div>
+
+<div class="setup" id="setup" hidden>
+  <h1 style="font-size:1.2rem;margin-top:0">アンケートの状況</h1>
+  <p>このページを見るには、共有された「状況ページのリンク」から開いてください。
+     リンクがない場合は、次の2つを入れても開けます。</p>
+  <label>LINE bot（Apps Script）のウェブアプリの URL</label>
+  <input id="in-u" placeholder="https://script.google.com/macros/s/…/exec">
+  <label>閲覧用の鍵（VIEW_KEY）</label>
+  <input id="in-k" type="password">
+  <button id="go">開く</button>
+  <p class="meta" id="setup-msg"></p>
+</div>
+
+<script>
+(function () {
+  var LS = 'survey_status_conf';
+  var css = getComputedStyle(document.body);
+  function v(name) { return css.getPropertyValue(name).trim(); }
+  function fmt(n) { return (n === null || n === undefined) ? '―' : Number(n).toLocaleString('ja-JP'); }
+  function jst(d, withDate) {
+    return d.toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo', month: withDate ? 'numeric' : undefined,
+      day: withDate ? 'numeric' : undefined, hour: '2-digit', minute: '2-digit' });
+  }
+
+  // ---- 接続先（リンクの # から読み、このブラウザに覚える） ----
+  function readConf() {
+    var h = new URLSearchParams(location.hash.slice(1));
+    if (h.get('u') && h.get('k')) {
+      var c = { u: h.get('u'), k: h.get('k') };
+      try { localStorage.setItem(LS, JSON.stringify(c)); } catch (e) {}
+      history.replaceState(null, '', location.pathname);   // 鍵をアドレス欄から消す
+      return c;
+    }
+    try { return JSON.parse(localStorage.getItem(LS) || 'null'); } catch (e) { return null; }
+  }
+  var conf = readConf();
+  document.getElementById('forget').onclick = function () {
+    try { localStorage.removeItem(LS); } catch (e) {}
+    location.reload();
+  };
+  document.getElementById('go').onclick = function () {
+    var u = document.getElementById('in-u').value.trim(), k = document.getElementById('in-k').value.trim();
+    if (!u || !k) return;
+    try { localStorage.setItem(LS, JSON.stringify({ u: u, k: k })); } catch (e) {}
+    location.reload();
+  };
+  if (!conf) { document.getElementById('setup').hidden = false; return; }
+  document.getElementById('app').hidden = false;
+
+  // ---- グラフ ----
+  Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  Chart.defaults.color = v('--text-secondary');
+  Chart.defaults.borderColor = v('--border');
+  var step = 10, last = null;
+  var timeline = new Chart(document.getElementById('c-timeline'), {
+    type: 'bar',
+    data: { labels: [], datasets: [
+      { label: '開始', data: [], backgroundColor: v('--neutral'), borderRadius: 4, grouped: false, order: 2 },
+      { label: '完了', data: [], backgroundColor: v('--series-1'), borderRadius: 4, grouped: false, order: 1,
+        barPercentage: 0.55 }] },
+    options: { maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { position: 'top', align: 'end', labels: { boxWidth: 12 } },
+        tooltip: { callbacks: { label: function (c) { return c.dataset.label + '：' + fmt(c.raw) + '人'; } } } },
+      scales: { x: { grid: { display: false }, ticks: { autoSkip: true, maxRotation: 0 } },
+                y: { beginAtZero: true, ticks: { precision: 0 } } } }
+  });
+  var cumulative = new Chart(document.getElementById('c-cumulative'), {
+    type: 'line',
+    data: { labels: [], datasets: [
+      { label: '完了の累計', data: [], borderColor: v('--series-1'), backgroundColor: v('--series-1'),
+        borderWidth: 2, pointRadius: 0, tension: 0.2 },
+      { label: '目標', data: [], borderColor: v('--text-secondary'), borderDash: [6, 4], borderWidth: 1.5,
+        pointRadius: 0 }] },
+    options: { maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { position: 'top', align: 'end', labels: { boxWidth: 12 } },
+        tooltip: { callbacks: { label: function (c) { return c.dataset.label + '：' + fmt(c.raw) + '人'; } } } },
+      scales: { x: { grid: { display: false }, ticks: { autoSkip: true, maxRotation: 0 } },
+                y: { beginAtZero: true, ticks: { precision: 0 } } } }
+  });
+  var groups = new Chart(document.getElementById('c-groups'), {
+    type: 'bar',
+    data: { labels: [], datasets: [
+      { label: '情報あり', data: [], backgroundColor: v('--series-1'), borderRadius: 4 },
+      { label: '情報なし', data: [], backgroundColor: v('--series-2'), borderRadius: 4 }] },
+    options: { maintainAspectRatio: false, animation: false,
+      plugins: { legend: { position: 'top', align: 'end', labels: { boxWidth: 12 } },
+        tooltip: { callbacks: { label: function (c) { return c.dataset.label + '：' + fmt(c.raw) + '人'; } } } },
+      scales: { x: { grid: { display: false } }, y: { beginAtZero: true, ticks: { precision: 0 } } } }
+  });
+
+  document.querySelectorAll('.seg button').forEach(function (b) {
+    b.onclick = function () {
+      document.querySelectorAll('.seg button').forEach(function (x) { x.classList.remove('on'); });
+      b.classList.add('on');
+      step = Number(b.dataset.step);
+      if (last) drawTimeline(last.data);
+    };
+  });
+
+  function rebinned(d) {
+    var b = d.bins, k = Math.max(1, Math.round(step / b.step_min));
+    var st = [], dn = [], labels = [], t0 = new Date(b.start);
+    for (var i = 0; i < b.started.length; i += k) {
+      var s = 0, c = 0;
+      for (var j = i; j < Math.min(i + k, b.started.length); j++) { s += b.started[j]; c += b.completed[j]; }
+      st.push(s); dn.push(c);
+      labels.push(jst(new Date(t0.getTime() + i * b.step_min * 60000), i === 0));
+    }
+    return { labels: labels, st: st, dn: dn, k: k };
+  }
+
+  function drawTimeline(d) {
+    if (!d.bins || !d.bins.start) return;
+    var r = rebinned(d);
+    timeline.data.labels = r.labels;
+    timeline.data.datasets[0].data = r.st;
+    timeline.data.datasets[1].data = r.dn;
+    timeline.update();
+    var rows = r.labels.map(function (l, i) { return '<tr><td>' + l + '</td><td>' + fmt(r.st[i]) + '</td><td>' + fmt(r.dn[i]) + '</td></tr>'; });
+    document.getElementById('timeline-table').innerHTML =
+      '<table><thead><tr><th>時刻（から）</th><th>開始</th><th>完了</th></tr></thead><tbody>' + rows.reverse().join('') + '</tbody></table>';
+    // 累計
+    var b = d.bins, base = (d.done || 0) - b.completed.reduce(function (a, x) { return a + x; }, 0), acc = base, cum = [], lab = [];
+    var t0 = new Date(b.start);
+    for (var i = 0; i < b.completed.length; i++) {
+      acc += b.completed[i]; cum.push(acc);
+      lab.push(jst(new Date(t0.getTime() + (i + 1) * b.step_min * 60000), i === 0));
+    }
+    cumulative.data.labels = lab;
+    cumulative.data.datasets[0].data = cum;
+    cumulative.data.datasets[1].data = d.target ? cum.map(function () { return d.target; }) : [];
+    cumulative.update();
+  }
+
+  function render(res) {
+    var d = res.data;
+    var now = Date.now();
+    var mon = document.getElementById('monitor'), ban = document.getElementById('banner');
+    var stale = res.last_at && (now - res.last_at) > (res.interval_min * 2 + 3) * 60000;
+    var state = res.monitor === 'stopped' ? 'stopped' : (stale ? 'stale' : 'running');
+    var col = { running: v('--good'), stale: v('--warning'), stopped: v('--critical') }[state];
+    mon.querySelector('.dot').style.background = col;
+    mon.querySelector('span:last-child').textContent = { running: '監視中', stale: '更新が止まっています', stopped: '監視は停止中' }[state];
+    ban.style.display = state === 'running' ? 'none' : 'block';
+    ban.textContent = state === 'stopped'
+      ? '監視（Heroku の worker）は停止中です。以下は停止前の最後の状況です。'
+      : '監視からの更新が止まっています。最後の更新：' + (res.last_at ? jst(new Date(res.last_at), true) : '―');
+    if (!d) { document.getElementById('updated').textContent = 'まだデータが届いていません'; return; }
+    var upd = new Date(d.updated_at);
+    var start = d.start_at ? new Date(d.start_at) : null;
+    var el = start ? Math.floor((upd - start) / 60000) : null;
+    document.getElementById('updated').textContent = jst(upd, true) + ' 時点'
+      + (el !== null ? '（開始から ' + Math.floor(el / 60) + '時間' + ('0' + el % 60).slice(-2) + '分）' : '');
+
+    document.getElementById('t-done').textContent = fmt(d.done);
+    document.getElementById('t-done-sub').textContent = d.target
+      ? '目標 ' + fmt(d.target) + '人（あと ' + fmt(Math.max(0, d.target - d.done)) + '人）' : '人';
+    document.getElementById('t-done-bar').style.width = d.target ? Math.min(100, 100 * d.done / d.target) + '%' : '0';
+    document.getElementById('t-1h').textContent = fmt(d.done_1h);
+    document.getElementById('t-active').textContent = fmt(d.active);
+    document.getElementById('t-remain').textContent = fmt(d.remaining);
+    document.getElementById('t-remain-sub').textContent = d.slots ? '全 ' + fmt(d.slots) + '件' : '';
+
+    drawTimeline(d);
+
+    var anchors = Array.from(new Set((d.groups || []).map(function (g) { return g.anchor; }))).sort();
+    function n(a, i) { var g = (d.groups || []).find(function (x) { return x.anchor === a && !!x.info === i; }); return g ? g.n : 0; }
+    groups.data.labels = anchors.map(function (a) { return 'アンカー' + a; });
+    groups.data.datasets[0].data = anchors.map(function (a) { return n(a, true); });
+    groups.data.datasets[1].data = anchors.map(function (a) { return n(a, false); });
+    groups.update();
+    var all = (d.groups || []).map(function (g) { return g.n; });
+    document.getElementById('group-gap').textContent = all.length
+      ? '最大と最小の差：' + (Math.max.apply(null, all) - Math.min.apply(null, all)) + '人' : '';
+
+    var facts = [
+      ['調査の開始', start ? jst(start, true) : '―'],
+      ['開始した人（累計）', fmt(d.started_total) + '人'],
+      ['回答時間の中央値（完了者）', d.median_min !== null ? d.median_min + '分' : '―'],
+      ['速すぎる回答（中央値の1/3未満）', fmt(d.fast) + '人'],
+    ];
+    document.getElementById('facts').innerHTML = facts.map(function (f) { return '<dt>' + f[0] + '</dt><dd>' + f[1] + '</dd>'; }).join('');
+  }
+
+  function load() {
+    fetch(conf.u + (conf.u.indexOf('?') < 0 ? '?' : '&') + 'view=status&key=' + encodeURIComponent(conf.k))
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (res.error) {
+          document.getElementById('banner').style.display = 'block';
+          document.getElementById('banner').textContent = '読み込めませんでした（鍵が違う可能性があります）。下の「リンクを消す」から入れ直してください。';
+          return;
+        }
+        last = res;
+        render(res);
+      })
+      .catch(function () {
+        document.getElementById('banner').style.display = 'block';
+        document.getElementById('banner').textContent = '読み込みに失敗しました。通信状態を確かめてください（1分後にもう一度試します）。';
+      });
+  }
+  load();
+  setInterval(load, 60000);
+})();
+</script>
+</body>
+</html>

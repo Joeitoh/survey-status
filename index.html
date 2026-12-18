@@ -7,11 +7,9 @@
 <title>アンケートの状況</title>
 <!--
   アンケートの状況ページ（GitHub Pages に置く）。
-  このファイル自体には、データも鍵も入っていない。開くときに、リンクの # の後ろで
-    u = LINE bot（Apps Script）のウェブアプリの URL
-    k = スクリプト プロパティの VIEW_KEY
-  を渡すと、その URL から最新の集計（人数だけ）を1分ごとに読みにいく。一度開けば、このブラウザに覚えておく。
-  例：https://<ユーザー名>.github.io/<リポジトリ名>/#u=https%3A%2F%2Fscript.google.com%2Fmacros%2Fs%2F...%2Fexec&k=XXXX
+  このファイルには、データも合言葉も入っていない。下の API_URL（LINE bot のウェブアプリの URL）に
+  合言葉（スクリプト プロパティの VIEW_KEY）を付けて、最新の集計（人数だけ）を1分ごとに読みにいく。
+  合言葉は最初に一度入れれば、このブラウザに覚えておく。
 -->
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <style>
@@ -135,23 +133,22 @@
 
   <footer>
     人数などの集計だけを表示しています（回答の中身は含みません）。1分ごとに自動で更新します。
-    <button class="linkbtn" id="forget">このブラウザに覚えたリンクを消す</button>
+    <button class="linkbtn" id="forget">このブラウザに覚えた合言葉を消す</button>
   </footer>
 </div>
 
 <div class="setup" id="setup" hidden>
   <h1 style="font-size:1.2rem;margin-top:0">アンケートの状況</h1>
-  <p>このページを見るには、共有された「状況ページのリンク」から開いてください。
-     リンクがない場合は、次の2つを入れても開けます。</p>
-  <label>LINE bot（Apps Script）のウェブアプリの URL</label>
-  <input id="in-u" placeholder="https://script.google.com/macros/s/…/exec">
-  <label>閲覧用の鍵（VIEW_KEY）</label>
-  <input id="in-k" type="password">
+  <p>合言葉を入れてください。一度入れれば、このブラウザでは次から入れなくても開けます。</p>
+  <label>合言葉</label>
+  <input id="in-k" type="password" autocomplete="current-password">
   <button id="go">開く</button>
   <p class="meta" id="setup-msg"></p>
 </div>
 
 <script>
+// ★ LINE bot（Apps Script）のウェブアプリの URL（/exec で終わるもの）。ここだけ書き換える
+var API_URL = 'https://script.google.com/macros/s/AKfycbzkrLnVkU-1IlXob13-2EMg7ie10_3dwBy19sEtPWxszbaeAVG8LAFrk15UyNKbzO8l4w/exec';
 (function () {
   var LS = 'survey_status_conf';
   var css = getComputedStyle(document.body);
@@ -165,24 +162,32 @@
   // ---- 接続先（リンクの # から読み、このブラウザに覚える） ----
   function readConf() {
     var h = new URLSearchParams(location.hash.slice(1));
-    if (h.get('u') && h.get('k')) {
-      var c = { u: h.get('u'), k: h.get('k') };
+    if (h.get('k')) {   // 古い形のリンク（#k=…、#u=…）にも対応する
+      var c = { u: h.get('u') || API_URL, k: h.get('k') };
       try { localStorage.setItem(LS, JSON.stringify(c)); } catch (e) {}
-      history.replaceState(null, '', location.pathname);   // 鍵をアドレス欄から消す
+      history.replaceState(null, '', location.pathname);   // 合言葉をアドレス欄から消す
       return c;
     }
-    try { return JSON.parse(localStorage.getItem(LS) || 'null'); } catch (e) { return null; }
+    try { var s = JSON.parse(localStorage.getItem(LS) || 'null'); } catch (e) { s = null; }
+    return s && s.k ? { u: API_URL, k: s.k } : null;
   }
   var conf = readConf();
+  try { if (sessionStorage.getItem('survey_status_bad')) {
+    sessionStorage.removeItem('survey_status_bad');
+    document.getElementById('setup-msg').textContent = '合言葉が違うようです。もう一度入れてください。';
+  } } catch (e) {}
   document.getElementById('forget').onclick = function () {
     try { localStorage.removeItem(LS); } catch (e) {}
     location.reload();
   };
   document.getElementById('go').onclick = function () {
-    var u = document.getElementById('in-u').value.trim(), k = document.getElementById('in-k').value.trim();
-    if (!u || !k) return;
-    try { localStorage.setItem(LS, JSON.stringify({ u: u, k: k })); } catch (e) {}
+    var k = document.getElementById('in-k').value.trim();
+    if (!k) return;
+    try { localStorage.setItem(LS, JSON.stringify({ k: k })); } catch (e) {}
     location.reload();
+  };
+  document.getElementById('in-k').onkeydown = function (ev) {
+    if (ev.key === 'Enter') document.getElementById('go').click();
   };
   if (!conf) { document.getElementById('setup').hidden = false; return; }
   document.getElementById('app').hidden = false;
@@ -326,9 +331,14 @@
     fetch(conf.u + (conf.u.indexOf('?') < 0 ? '?' : '&') + 'view=status&key=' + encodeURIComponent(conf.k))
       .then(function (r) { return r.json(); })
       .then(function (res) {
-        if (res.error) {
+        if (res.error === 'forbidden') {   // 合言葉が違う → 忘れて、入力欄に戻す
+          try { localStorage.removeItem(LS); sessionStorage.setItem('survey_status_bad', '1'); } catch (e) {}
+          location.reload();
+          return;
+        }
+        if (res.error) {   // 間違いが続いて一時的に止めている
           document.getElementById('banner').style.display = 'block';
-          document.getElementById('banner').textContent = '読み込めませんでした（鍵が違う可能性があります）。下の「リンクを消す」から入れ直してください。';
+          document.getElementById('banner').textContent = '間違った合言葉での読み込みが続いたため、しばらく止めています。10分ほどしてから開き直してください。';
           return;
         }
         last = res;
